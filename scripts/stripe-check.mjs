@@ -9,8 +9,8 @@
  *
  *   npm run stripe:check
  *
- * Lo que hace: pide una autorización de $1 MXN con la tarjeta de prueba de
- * Stripe y la suelta enseguida. Nunca llega a cobrarse.
+ * Lo que hace: pide una autorización de $10 MXN —el mínimo que acepta Stripe
+ * en pesos— con una tarjeta de prueba, y la suelta enseguida. Nunca se cobra.
  */
 
 import Stripe from "stripe";
@@ -117,12 +117,12 @@ if (!webhook) {
 
 // --------------------------------------------- 4. Un cobro de verdad, suelto
 
-console.info("\n  Probando una autorización de $1 MXN…");
+console.info("\n  Probando una autorización de $10 MXN…");
 
 let intent;
 try {
   intent = await stripe.paymentIntents.create({
-    amount: 100,
+    amount: 1000,
     currency: "mxn",
     description: "Comprobación de configuración · Salud Vital",
     // Tarjeta de prueba de Stripe: no existe fuera del modo prueba.

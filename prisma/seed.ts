@@ -633,6 +633,24 @@ async function main() {
     },
   });
 
+  /*
+   * Una segunda tarjeta que la pasarela simulada siempre rechaza, para poder
+   * recorrer el camino del error sin inventarse nada. Los cuatro dígitos son
+   * los de la tarjeta que Stripe rechaza en modo prueba (4000 ... 0002), así
+   * que la misma prueba vale contra el mock y contra Stripe.
+   */
+  await prisma.paymentMethod.create({
+    data: {
+      patientId: mariana.patient.id,
+      token: "pm_mock_visa_0002",
+      brand: "VISA",
+      last4: "0002",
+      expMonth: 1,
+      expYear: 2030,
+      isDefault: false,
+    },
+  });
+
   await prisma.consent.create({
     data: {
       patientId: mariana.patient.id,

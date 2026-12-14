@@ -77,8 +77,7 @@ test("paga en línea y llega a la pantalla de éxito", async ({ page }) => {
   await expect(page.getByText("$700 MXN").first()).toBeVisible();
   await expect(page.getByText(/Pago cifrado mediante pasarela segura/)).toBeVisible();
 
-  // El CTA no se habilita hasta capturar el CVV de la tarjeta guardada.
-  await page.getByLabel(/CVV/i).fill("123");
+  // Ya no se pide CVV: la tarjeta guardada se cobra contra la pasarela.
   await page.getByRole("button", { name: /Pagar \$700 MXN/ }).click();
 
   await expect(page.getByText("¡Cita agendada!")).toBeVisible({ timeout: 20_000 });
@@ -98,17 +97,18 @@ test("una tarjeta rechazada deja al paciente en el paso 3 con el error", async (
   await elegirServicio(page, "Nutrición");
   await elegirHorario(page);
 
-  // CVV 000: el proveedor simulado rechaza la tarjeta.
-  const cvv = page.getByLabel(/CVV/i);
-  if (await cvv.count()) {
-    await cvv.fill("000");
-    await page.getByRole("button", { name: /Pagar \$550 MXN/ }).click();
+  /*
+   * La tarjeta terminada en 0002 siempre rechaza: son los cuatro dígitos de
+   * la tarjeta de prueba de Stripe, y el mock imita ese rechazo, así que esta
+   * prueba vale contra las dos pasarelas.
+   */
+  await page.getByRole("radio", { name: /0002/ }).click();
+  await page.getByRole("button", { name: /Pagar \$550 MXN/ }).click();
 
-    await expect(page.getByText(/rechazó la tarjeta/)).toBeVisible({
-      timeout: 20_000,
-    });
-    await expect(page.getByText("Paso 3 de 3")).toBeVisible();
-  }
+  await expect(page.getByText(/rechazó la tarjeta/)).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByText("Paso 3 de 3")).toBeVisible();
 });
 
 test("pago en recepción deja la cita por confirmar", async ({ page }) => {

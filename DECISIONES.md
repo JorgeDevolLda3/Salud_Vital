@@ -619,3 +619,79 @@ ningún lado, da un ciclo, y la prueba unitaria cubre el caso que lo abría
 Y `loginAction` dejó de elegir destino: redirige a `/` y deja que decida la
 raíz. Tenía a la mano el id y los roles, no al usuario completo, y mantener
 dos copias de la misma regla es cómo vuelven estos ciclos.
+
+### 4.15 Cobrar es apartar primero y cobrar después
+
+El cobro en línea estaba escrito como una sola llamada: pedir el cargo y
+recibir el sí o el no en la misma respuesta. Eso describe bien una pasarela
+simulada y mal una de verdad.
+
+Dos cosas no caben en esa forma. La primera es el 3-D Secure: el banco
+devuelve "falta que el titular se autentique", y esa pantalla la abre el
+navegador del paciente contra el banco, sin pasar por nosotros. Un servidor
+esperando una respuesta no puede hacer nada por él. La segunda es que entre
+cobrar y reservar hay una rendija: si el horario se ocupa en ese instante, el
+dinero ya salió y hay que devolverlo, y un reembolso en México tarda días en
+verse. El código decía "no te cobramos" cuando sí había cobrado.
+
+Así que el cobro se parte en dos y cambia de primitiva. `prepare…Payment`
+**autoriza**: el banco aparta el dinero sin moverlo. Si pide autenticación,
+devuelve lo justo para que el navegador la resuelva. Después, la acción que
+crea la cita o el pedido comprueba contra la pasarela —el folio llegó por el
+navegador, y un folio no prueba nada— y **captura**. Si el lugar se perdió,
+se suelta la autorización: el paciente nunca ve un cargo. Si abandona la
+pantalla a medias, la autorización caduca sola en unos días.
+
+El precio es que la pantalla hace dos llamadas en vez de una, y que hay un
+estado nuevo que entender (`authorized`). A cambio, el único momento en que
+existe un cargo es cuando ya existe la cita que lo justifica.
+
+### 4.16 El número de tarjeta no entra al servidor
+
+`addPaymentMethod` recibía el número completo, lo validaba con Luhn y guardaba
+marca y últimos cuatro. Para una pasarela simulada da igual; con una real,
+cada servidor por el que pasa un número de tarjeta entra en el alcance de
+PCI-DSS, y eso es una auditoría anual sobre la infraestructura de la clínica.
+
+Con Stripe el número se escribe en un formulario que sirve Stripe dentro de un
+marco aparte. Nuestra página no puede leerlo —el navegador no la deja— y el
+servidor recibe una referencia (`pm_…`) que solo sirve para cobrar a ese
+paciente. Lo que guardamos sigue siendo marca y cuatro dígitos, pero ahora nos
+los dice la pasarela.
+
+El formulario viejo no se borró: lo usa el mock, que es con lo que corren el
+desarrollo local y las pruebas. Lo que sí se hizo es cerrarlo cuando hay
+pasarela real, en vez de dejarlo abierto "por si acaso". Un camino abierto se
+acaba usando.
+
+El CVV se fue con él. Se pedía para simular el rechazo —`000` rechazaba—, y
+con una pasarela real no se pide: una tarjeta guardada se cobra sin él.
+El rechazo de prueba se mudó a los últimos cuatro dígitos, y se eligieron los
+de la tarjeta que Stripe rechaza en modo prueba, así que la misma prueba vale
+contra las dos pasarelas.
+
+### 4.17 El folio de la pasarela simulada va firmado
+
+El mock guardaba los cobros en un `Map` del proceso. Con el cobro en dos
+pasos, entre apartar y cobrar puede reiniciarse el servidor o atender el
+segundo paso otro proceso, y entonces el cobro "no existe". Peor: si el
+servidor se cree lo que le llega, basta inventarse un folio para agendar sin
+pagar.
+
+Ahora el folio lleva dentro el importe y el resultado, firmados con
+`APP_SECRET`. No hay estado que perder y no se puede fabricar uno a mano.
+Hay una prueba que lo intenta: reescribe el importe conservando la firma y
+comprueba que el cobro queda rechazado.
+
+### 4.18 Conciliar es contrastar, no sellar en bloque
+
+La conciliación pedía al proveedor la lista de cobros liquidados, tiraba la
+respuesta y marcaba como conciliado todo lo cobrado en el periodo. Con el mock
+daba igual, porque no liquida nada.
+
+Con Stripe esa lista es la única fuente de verdad sobre qué dinero llegó al
+banco, y en México tarda días. Ahora solo se marca lo que la pasarela da por
+liquidado; lo cobrado en mostrador —efectivo, terminal, saldo a favor— sigue
+conciliándose en bloque, porque eso lo cuadra la caja, que es donde está el
+dinero. Si la pasarela aún no liquida nada, Finanzas lo dice en vez de
+fingir que cuadró.

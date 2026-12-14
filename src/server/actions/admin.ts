@@ -131,17 +131,38 @@ export async function reconcilePeriod(
       reconciliationStatus: { not: "RECONCILED" },
       paidAt: { gte: range.from, lte: range.to },
     },
-    select: { id: true },
+    select: { id: true, provider: true, providerRef: true },
   });
   if (pending.length === 0) {
     return fail("No hay movimientos por conciliar en este periodo.");
   }
 
-  // El adaptador simulado da por conciliado todo lo cobrado (spec §9.2).
-  await paymentProvider().listSettled(range.from, range.to);
+  /*
+   * Conciliar es contrastar contra el banco, no sellar en bloque (spec §9.2).
+   * De la pasarela se marca solo lo que ella da por liquidado; lo cobrado en
+   * mostrador —efectivo, terminal, saldo a favor— lo concilia la caja, que
+   * es donde está el dinero.
+   */
+  const provider = paymentProvider();
+  const liquidados = new Set(await provider.listSettled(range.from, range.to));
+
+  const conciliables =
+    provider.name === "mock"
+      ? pending
+      : pending.filter(
+          (p) =>
+            p.provider !== provider.name ||
+            (p.providerRef !== null && liquidados.has(p.providerRef)),
+        );
+
+  if (conciliables.length === 0) {
+    return fail(
+      "La pasarela todavía no liquida los cobros de este periodo. Vuelve a intentarlo en unos días.",
+    );
+  }
 
   await prisma.payment.updateMany({
-    where: { id: { in: pending.map((p) => p.id) } },
+    where: { id: { in: conciliables.map((p) => p.id) } },
     data: { reconciliationStatus: "RECONCILED" },
   });
 
@@ -149,11 +170,11 @@ export async function reconcilePeriod(
     actorId: user.id,
     action: "PAYMENTS_RECONCILED_BULK",
     entityType: "Payment",
-    detail: { period, count: pending.length },
+    detail: { period, count: conciliables.length },
   });
 
   revalidatePath("/admin/finanzas");
-  return { ok: true, count: pending.length };
+  return { ok: true, count: conciliables.length };
 }
 
 export async function refundPayment(

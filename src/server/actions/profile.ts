@@ -9,6 +9,8 @@ import { destroySession, requirePatient } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { initialsOf } from "@/lib/format";
 import { parseSharedItems } from "@/lib/access";
+import { paymentProvider } from "@/lib/payments";
+import { ensureGatewayCustomer } from "@/server/gateway";
 import { fail, type ActionResult } from "@/server/types";
 
 /**
@@ -131,10 +133,23 @@ function luhnValid(number: string): boolean {
   return sum % 10 === 0;
 }
 
+/**
+ * Alta de tarjeta **solo con la pasarela simulada**.
+ *
+ * Esta acción recibe el número completo, y con una pasarela de verdad eso es
+ * justo lo que no debe pasar: obliga a la clínica a cumplir PCI-DSS sobre su
+ * propio servidor. Con Stripe el número va del navegador a la pasarela sin
+ * escala, por `startCardSetup` y `finishCardSetup`. Aquí se rechaza en vez de
+ * dejar el camino abierto "por si acaso": un camino abierto se acaba usando.
+ */
 export async function addPaymentMethod(
   input: CardInput,
 ): Promise<ActionResult<{ message: string }>> {
   const { user, patientId } = await requirePatient();
+
+  if (paymentProvider().name !== "mock") {
+    return fail("Guarda tu tarjeta desde el formulario seguro de la pasarela.");
+  }
 
   const parsed = cardSchema.safeParse(input);
   if (!parsed.success) {
@@ -199,6 +214,100 @@ export async function addPaymentMethod(
   return { ok: true, message: `Guardamos tu tarjeta ${brand} •••• ${last4}.` };
 }
 
+/**
+ * Primer paso del alta de tarjeta con pasarela real: pide el permiso y
+ * devuelve lo que el navegador necesita para abrir el formulario seguro.
+ *
+ * No se guarda nada todavía. Si el paciente abandona a medias, lo único que
+ * queda es un permiso sin usar en la pasarela.
+ */
+export async function startCardSetup(): Promise<
+  ActionResult<{ setupId: string; clientSecret: string }>
+> {
+  const { patientId } = await requirePatient();
+
+  const customerRef = await ensureGatewayCustomer(patientId);
+  const setup = await paymentProvider().prepareCardSetup(customerRef);
+
+  if (!setup.clientSecret) {
+    return fail("La pasarela de pago no está configurada.");
+  }
+
+  return { ok: true, setupId: setup.setupId, clientSecret: setup.clientSecret };
+}
+
+/**
+ * Segundo paso: el navegador ya mandó la tarjeta a la pasarela y vuelve con el
+ * folio del permiso. Aquí se comprueba contra la pasarela —nunca se cree lo
+ * que diga el cliente— y se guarda la referencia junto con los cuatro dígitos
+ * que el paciente necesita para reconocerla.
+ */
+export async function finishCardSetup(
+  setupId: string,
+  makeDefault = false,
+): Promise<ActionResult<{ message: string }>> {
+  const { user, patientId } = await requirePatient();
+
+  const customerRef = await ensureGatewayCustomer(patientId);
+  const resultado = await paymentProvider().confirmCardSetup(setupId);
+  if (!resultado.ok) {
+    return fail(resultado.error);
+  }
+
+  /*
+   * El `setupId` viaja por el cliente, así que podría ser el de otra persona.
+   * La tarjeta solo se guarda si quedó colgada del cliente de este paciente.
+   */
+  if (resultado.customerRef !== customerRef) {
+    return fail("No encontramos esa tarjeta.");
+  }
+
+  const { card, methodRef } = resultado;
+
+  const duplicate = await prisma.paymentMethod.findFirst({
+    where: { patientId, token: methodRef },
+    select: { id: true },
+  });
+  if (duplicate) {
+    return { ok: true, message: "Esa tarjeta ya estaba guardada." };
+  }
+
+  const existing = await prisma.paymentMethod.count({ where: { patientId } });
+  const isDefault = makeDefault || existing === 0;
+  if (isDefault) {
+    await prisma.paymentMethod.updateMany({
+      where: { patientId },
+      data: { isDefault: false },
+    });
+  }
+
+  await prisma.paymentMethod.create({
+    data: {
+      patientId,
+      token: methodRef,
+      brand: card.brand,
+      last4: card.last4,
+      expMonth: card.expMonth,
+      expYear: card.expYear,
+      isDefault,
+    },
+  });
+
+  await audit({
+    actorId: user.id,
+    action: "PAYMENT_METHOD_ADDED",
+    entityType: "PaymentMethod",
+    detail: { brand: card.brand, last4: card.last4 },
+  });
+
+  revalidatePath("/app/perfil");
+
+  return {
+    ok: true,
+    message: `Guardamos tu tarjeta ${card.brand} •••• ${card.last4}.`,
+  };
+}
+
 export async function removePaymentMethod(
   paymentMethodId: string,
 ): Promise<ActionResult<{ message: string }>> {
@@ -211,6 +320,9 @@ export async function removePaymentMethod(
     return fail("No encontramos esa tarjeta.");
   }
 
+  // Primero en la pasarela: si falla el borrado local, no queda una tarjeta
+  // cobrable que el paciente cree haber quitado.
+  await paymentProvider().detachCard(method.token);
   await prisma.paymentMethod.delete({ where: { id: paymentMethodId } });
 
   // Si quitamos la predeterminada, la siguiente toma su lugar.

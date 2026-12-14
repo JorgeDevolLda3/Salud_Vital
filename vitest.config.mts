@@ -15,6 +15,13 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(root, "src"),
+      /*
+       * `server-only` existe para que Next tumbe la compilación si un módulo
+       * de servidor acaba en el navegador. Fuera de Next no hay navegador al
+       * que proteger, y sin este doble ningún módulo marcado así se podría
+       * probar suelto.
+       */
+      "server-only": path.resolve(root, "tests/stubs/server-only.ts"),
     },
   },
 });

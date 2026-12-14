@@ -2,7 +2,7 @@
 
 import { longDate, money, moneyMXN, time } from "@/lib/format";
 import { Card, Notice } from "@/components/ui/primitives";
-import { Checkbox, Field, RadioCard } from "@/components/ui/controls";
+import { Checkbox, RadioCard } from "@/components/ui/controls";
 import { IconAlert, IconShield } from "@/components/ui/icons";
 import type {
   PaymentContext,
@@ -12,8 +12,10 @@ import type {
 
 /**
  * Paso 3: resumen, forma de pago y saldo a favor (spec §7.3).
- * Nunca se escriben datos de tarjeta: solo se usa el token guardado y el CVV,
- * que viaja a la pasarela y no se persiste.
+ *
+ * Aquí no se escriben datos de tarjeta: se elige una de las guardadas, y lo
+ * único que sale de esta pantalla es su referencia en la pasarela. Si el
+ * banco pide 3-D Secure, la pantalla la abre la pasarela, no nosotros.
  */
 export function StepPayment({
   service,
@@ -24,8 +26,6 @@ export function StepPayment({
   onPaymentMode,
   cardId,
   onCard,
-  cvv,
-  onCvv,
   applyCredit,
   onApplyCredit,
   error,
@@ -39,8 +39,6 @@ export function StepPayment({
   onPaymentMode: (mode: "ONLINE" | "AT_DESK") => void;
   cardId: string | null;
   onCard: (id: string) => void;
-  cvv: string;
-  onCvv: (value: string) => void;
   applyCredit: boolean;
   onApplyCredit: (value: boolean) => void;
   error: string | null;
@@ -50,7 +48,6 @@ export function StepPayment({
   const credit = applyCredit
     ? Math.min(payment.creditTotal, service.priceMXN)
     : 0;
-  const dueNow = Math.max(0, service.priceMXN - credit);
 
   return (
     <div className="space-y-4">
@@ -156,26 +153,15 @@ export function StepPayment({
                   </div>
                 )}
 
-                {dueNow > 0 && payment.cards.length > 0 && (
-                  <Field label="CVV" hint="Los 3 dígitos del reverso de tu tarjeta">
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="cc-csc"
-                      maxLength={4}
-                      value={cvv}
-                      onChange={(e) =>
-                        onCvv(e.target.value.replace(/\D/g, "").slice(0, 4))
-                      }
-                      className="sv-input w-28 tracking-[0.3em]"
-                      placeholder="•••"
-                    />
-                  </Field>
-                )}
-
+                {/*
+                  * Ya no se pide el CVV: con una pasarela real la tarjeta
+                  * guardada se cobra sin él, y pedirlo obligaría a que
+                  * volviera a pasar por nuestro servidor.
+                  */}
                 <p className="flex items-center gap-1.5 text-[12px] text-muted">
                   <IconShield size={14} />
-                  Pago cifrado mediante pasarela segura
+                  Pago cifrado mediante pasarela segura. Tu banco puede pedirte
+                  que confirmes el cargo.
                 </p>
               </div>
             </RadioCard>

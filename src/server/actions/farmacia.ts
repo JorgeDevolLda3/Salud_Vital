@@ -11,6 +11,7 @@ import { audit } from "@/lib/audit";
 import { publishAll, type EventChannel } from "@/lib/events";
 import { notifyPatient } from "@/lib/notify";
 import { paymentProvider } from "@/lib/payments";
+import { ensureGatewayCustomer } from "@/server/gateway";
 import { can } from "@/lib/permissions";
 import { getSettings } from "@/server/queries/settings";
 import { money } from "@/lib/format";
@@ -30,7 +31,7 @@ import {
   type CartLineDTO,
   type OrderLine,
 } from "@/server/queries/farmacia";
-import { fail, type ActionResult } from "@/server/types";
+import { fail, type ActionResult, type PreparedPayment } from "@/server/types";
 
 /**
  * Acciones de Farmacia (spec §6.3, §6.4, §7.9, §9.6).
@@ -368,7 +369,8 @@ const placeOrderSchema = z.object({
   address: z.string().trim().max(160).optional(),
   deliveryWindow: z.string().trim().max(60).optional(),
   paymentMethodId: z.string().optional(),
-  cvv: z.string().optional(),
+  /** El cobro que `prepareOrderPayment` dejó autorizado. */
+  paymentIntentId: z.string().optional(),
   /** Receta que el paciente adjunta para los productos que la exigen. */
   prescriptionDocId: z.string().nullish(),
 });
@@ -378,6 +380,83 @@ export type PlaceOrderInput = z.infer<typeof placeOrderSchema>;
 async function nextOrderFolio(): Promise<string> {
   const count = await prisma.pharmacyOrder.count();
   return `F-${2040 + count}`;
+}
+
+/**
+ * El total del carrito con los precios del servidor, para apartar el dinero.
+ *
+ * No repite las validaciones de `placeOrder` —receta, existencias, líneas
+ * especiales—: esas van donde se crea el pedido. Si el total cambiara entre
+ * un paso y otro, `placeOrder` suelta la autorización y lo dice.
+ */
+async function totalDelCarrito(
+  patientId: string,
+  fulfillment: Fulfillment,
+): Promise<number> {
+  const [items, settings] = await Promise.all([
+    prisma.cartItem.findMany({
+      where: { patientId },
+      include: { product: true, specialRequest: true },
+    }),
+    getSettings(),
+  ]);
+
+  const subtotal = items.reduce((sum, item) => {
+    const unit = item.product
+      ? item.product.priceMXN
+      : (item.specialRequest?.quotePrice ?? 0);
+    return sum + unit * item.qty;
+  }, 0);
+
+  return subtotal + (fulfillment === "HOME" ? settings.homeDeliveryFee : 0);
+}
+
+/**
+ * Aparta el dinero del pedido antes de tocar las existencias (spec §6.4).
+ *
+ * Igual que en las citas: el banco puede pedir 3-D Secure y eso solo lo
+ * resuelve el navegador, así que el cobro se parte en dos pasos.
+ */
+export async function prepareOrderPayment(input: {
+  fulfillment: Fulfillment;
+  paymentMethodId: string;
+}): Promise<PreparedPayment> {
+  const { patientId } = await requirePatient();
+
+  const method = await prisma.paymentMethod.findUnique({
+    where: { id: input.paymentMethodId },
+  });
+  if (!method || method.patientId !== patientId) {
+    return { ok: false, error: "No encontramos esa tarjeta." };
+  }
+
+  const total = await totalDelCarrito(patientId, input.fulfillment);
+  if (total <= 0) return { ok: false, error: "Tu carrito está vacío." };
+
+  const customerRef = await ensureGatewayCustomer(patientId);
+  const intent = await paymentProvider().createIntent({
+    amount: total,
+    description: "Pedido de farmacia · Salud Vital",
+    customerRef,
+    methodRef: method.token,
+    metadata: { patientId, concepto: "farmacia" },
+  });
+
+  if (intent.status === "authorized") {
+    return { ok: true, status: "authorized", paymentIntentId: intent.intentId };
+  }
+  if (intent.status === "requires_action" && intent.clientSecret) {
+    return {
+      ok: true,
+      status: "requires_action",
+      paymentIntentId: intent.intentId,
+      clientSecret: intent.clientSecret,
+    };
+  }
+  return {
+    ok: false,
+    error: intent.error ?? "No pudimos procesar el pago. Intenta con otra tarjeta.",
+  };
 }
 
 /**
@@ -484,22 +563,33 @@ export async function placeOrder(
   const subtotal = lines.reduce((sum, line) => sum + line.unitPrice * line.qty, 0);
   const total = subtotal + shippingFee;
 
-  // --- Cobro
+  /*
+   * --- Cobro: el dinero ya quedó apartado en `prepareOrderPayment`. Aquí se
+   * comprueba contra la pasarela —el folio llegó por el navegador— y se cobra
+   * justo antes de tocar las existencias.
+   */
   let providerRef: string | null = null;
+  const provider = paymentProvider();
   if (total > 0) {
-    const provider = paymentProvider();
-    const intent = await provider.createIntent({
-      amount: total,
-      description: "Pedido de farmacia · Salud Vital",
-      patientRef: patientId,
-    });
-    const confirmation = await provider.confirm({
-      intentId: intent.id,
-      paymentMethodToken: data.paymentMethodId,
-      cvv: data.cvv,
-    });
-    if (!confirmation.ok) return fail(confirmation.error);
-    providerRef = confirmation.providerRef;
+    if (!data.paymentIntentId) return fail("Falta el pago del pedido.");
+
+    const cobro = await provider.retrieveIntent(data.paymentIntentId);
+    if (cobro.status !== "authorized") {
+      return fail(cobro.error ?? "El pago no se completó. Intenta de nuevo.");
+    }
+    if (cobro.metadata.patientId !== patientId) {
+      return fail("Ese pago no corresponde a tu cuenta.");
+    }
+    if (cobro.amount !== total) {
+      await provider.cancelIntent(data.paymentIntentId);
+      return fail("El total del pedido cambió. Revísalo e intenta de nuevo.");
+    }
+
+    const cobrado = await provider.captureIntent(data.paymentIntentId);
+    if (cobrado.status !== "succeeded") {
+      return fail(cobrado.error ?? "No pudimos completar el cobro.");
+    }
+    providerRef = cobrado.providerRef;
   }
 
   const folio = await nextOrderFolio();
@@ -550,10 +640,17 @@ export async function placeOrder(
     await tx.cartItem.deleteMany({ where: { patientId } });
 
     return created;
-  }).catch((error: unknown) => {
+  }).catch(async (error: unknown) => {
     const message = error instanceof Error ? error.message : "";
     if (message.startsWith("SIN_STOCK:")) {
-      return { failure: `Se agotó ${message.slice("SIN_STOCK:".length)} mientras pagabas. No te cobramos.` };
+      /*
+       * Decía "no te cobramos" y el cargo se quedaba hecho. Ahora se devuelve
+       * de verdad antes de dar la mala noticia.
+       */
+      if (providerRef) await provider.refund(providerRef, total);
+      return {
+        failure: `Se agotó ${message.slice("SIN_STOCK:".length)} mientras pagabas. Te devolvimos el cargo.`,
+      };
     }
     throw error;
   });

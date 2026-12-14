@@ -170,14 +170,62 @@ modo que el proyecto arranca sin cuentas de terceros.
 
 | Integración | Por defecto | Cómo activar la real |
 |---|---|---|
-| Pagos | `MockPaymentProvider` | `PAYMENT_PROVIDER=stripe` + llaves (adaptador pendiente) |
+| Pagos | `MockPaymentProvider` | `PAYMENT_PROVIDER=stripe` + llaves ([abajo](#cobrar-de-verdad-con-stripe)) |
 | Correo | Consola | `MAIL_DRIVER=smtp` + `SMTP_URL` |
 | WhatsApp | Simulado en consola | Implementar `WhatsAppAdapter` |
 | Web push | Solo registra | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` |
 | Archivos | Disco local (`./storage`) | Implementar `StorageAdapter` con S3 |
 
-**Prueba de pago rechazado:** usa el CVV `000`, tanto en el paso 3 de
-Agendar como al confirmar un pedido de farmacia.
+**Prueba de pago rechazado:** elige la tarjeta terminada en **0002**, tanto en
+el paso 3 de Agendar como al confirmar un pedido de farmacia. Son los cuatro
+dígitos de la tarjeta que Stripe rechaza en modo prueba
+(`4000 0000 0000 0002`), así que la misma prueba sirve con las dos pasarelas.
+
+### Cobrar de verdad con Stripe
+
+Hacen falta tres llaves, todas del panel de Stripe:
+
+| Variable | Dónde sale | Quién la ve |
+|---|---|---|
+| `STRIPE_SECRET_KEY` | Claves de API → clave secreta | **Solo el servidor** |
+| `STRIPE_PUBLISHABLE_KEY` | Claves de API → clave publicable | El navegador de cada paciente |
+| `STRIPE_WEBHOOK_SECRET` | Webhooks → el destino que des de alta | Solo el servidor |
+
+El webhook apunta a `POST https://<dominio>/api/pagos/stripe` y escucha
+`payment_intent.succeeded`, `payment_intent.payment_failed` y
+`charge.refunded`.
+
+Con las llaves puestas, antes de probar desde la app:
+
+```bash
+npm run stripe:check
+```
+
+Pide una autorización de $1 MXN con la tarjeta de prueba de Stripe y la suelta
+enseguida, así que no cobra nada. Comprueba de paso que la llave publicable
+sea de la misma cuenta y del mismo modo que la secreta, que es el error que
+más cuesta ver: todo compila, la pantalla carga y el cobro falla sin motivo
+aparente. Con una llave `sk_live_` se niega a correr.
+
+Si pones `PAYMENT_PROVIDER=stripe` sin `STRIPE_SECRET_KEY`, el arranque avisa
+por consola y se queda con el mock. Es deliberado: un cobro simulado se nota
+enseguida —no aparece en Stripe—, mientras que una app que no levanta deja sin
+agenda a toda la clínica.
+
+**El número de tarjeta no pasa por este servidor.** Con Stripe activo, el alta
+de tarjeta se hace en un formulario que sirve Stripe dentro de un marco
+aparte, y lo que vuelve es una referencia (`pm_…`). El formulario manual de
+`addPaymentMethod` solo funciona con el mock; con Stripe se rechaza.
+
+**El cobro va en dos tiempos.** Primero se *autoriza* —el banco aparta el
+dinero, y es donde puede pedir 3-D Secure, que solo resuelve el navegador del
+paciente— y solo cuando la cita o el pedido quedan creados se *cobra*. Si el
+paciente abandona a medias, la autorización caduca sola y nunca llega a verse
+un cargo.
+
+**Las cantidades.** El sistema cuenta en pesos enteros y Stripe en centavos.
+La conversión vive en `aCentavos` / `aPesos`, en un solo sitio: mal puesta,
+cobra cien veces de más o de menos sin que nada falle.
 
 ### Publicar resultados de laboratorio por API
 
@@ -497,6 +545,9 @@ Toma [`.env.example`](.env.example) como base y cambia estas cuatro:
 | `STORAGE_LOCAL_DIR` | `/data/storage` |
 | `APP_SECRET` | uno nuevo: `openssl rand -base64 48` |
 | `LAB_API_KEY` | uno nuevo, si vas a usar el endpoint de laboratorio |
+
+Y, para cobrar de verdad, las tres de Stripe
+([arriba](#cobrar-de-verdad-con-stripe)) más `PAYMENT_PROVIDER=stripe`.
 
 `PORT` lo inyecta Railway y Next lo respeta solo. No definas `NODE_ENV`:
 Railway ya lo pone en `production`, y de ahí depende que la cookie de sesión

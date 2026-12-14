@@ -2,9 +2,11 @@ import "server-only";
 
 import { prisma } from "@/lib/db";
 import { dayKey, initialsOf } from "@/lib/format";
+import { gatewayConfig } from "@/lib/payments";
 import { cancellationNotice } from "@/lib/policies";
 import { getSettings } from "@/server/queries/settings";
 import type { AppointmentStatus, PaymentMode, Specialty } from "@/lib/enums";
+import type { GatewayConfig } from "@/lib/stripe-browser";
 
 /**
  * Cargadores de Mis citas y del asistente de Agendar (spec §7.2, §7.3).
@@ -239,6 +241,15 @@ export type PaymentContext = {
   cards: SavedCard[];
   /** Saldo a favor disponible, en pesos. */
   creditTotal: number;
+  /**
+   * Qué pasarela está activa y su llave pública.
+   *
+   * Viaja con los datos de la pantalla en vez de por una variable
+   * `NEXT_PUBLIC_`: así el navegador y el servidor no pueden discrepar sobre
+   * qué pasarela está en uso, que es la clase de desacuerdo que termina
+   * cobrando de verdad en una pantalla que se cree de prueba.
+   */
+  gateway: GatewayConfig;
 };
 
 export async function getPaymentContext(
@@ -259,6 +270,7 @@ export async function getPaymentContext(
       label: `${m.brand} •••• ${m.last4} · Vence ${String(m.expMonth).padStart(2, "0")}/${String(m.expYear).slice(-2)}`,
     })),
     creditTotal: credits.reduce((sum, c) => sum + c.amount, 0),
+    gateway: gatewayConfig(),
   };
 }
 

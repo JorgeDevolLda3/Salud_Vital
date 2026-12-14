@@ -43,7 +43,10 @@ export default async function PerfilPage() {
 
         <ProfileForm profile={profile} />
 
-        <PaymentMethods methods={profile.paymentMethods} />
+        <PaymentMethods
+          methods={profile.paymentMethods}
+          gateway={profile.gateway}
+        />
 
         <Card className="p-4">
           <CardTitle>Privacidad</CardTitle>

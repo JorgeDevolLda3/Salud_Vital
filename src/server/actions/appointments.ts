@@ -9,6 +9,7 @@ import { audit } from "@/lib/audit";
 import { publishAll } from "@/lib/events";
 import { notifyPatient, notifyProfessional } from "@/lib/notify";
 import { paymentProvider } from "@/lib/payments";
+import { ensureGatewayCustomer } from "@/server/gateway";
 import { resolveCancellation } from "@/lib/policies";
 import { assertTransition, BLOCKING_STATUSES } from "@/lib/scheduling";
 import { minutesInDay, money, shortDateTime, time, toHHMM } from "@/lib/format";
@@ -17,7 +18,7 @@ import { getAvailability } from "@/server/availability";
 import { getSettings } from "@/server/queries/settings";
 import { parseCheckInToken, qrIsOpen } from "@/server/qr";
 
-import { fail, type ActionResult } from "@/server/types";
+import { fail, type ActionResult, type PreparedPayment } from "@/server/types";
 
 function nonce(): string {
   return randomBytes(12).toString("base64url");
@@ -43,12 +44,130 @@ const bookSchema = z.object({
   startsAt: z.string().min(1),
   paymentMode: z.enum(["ONLINE", "AT_DESK"]),
   paymentMethodId: z.string().optional(),
-  cvv: z.string().optional(),
+  /**
+   * El cobro que `prepareAppointmentPayment` dejó aprobado. Obligatorio
+   * cuando se paga en línea: aquí ya no se cobra nada, solo se comprueba.
+   */
+  paymentIntentId: z.string().optional(),
   applyCredit: z.boolean().optional(),
   referralId: z.string().optional(),
 });
 
 export type BookInput = z.infer<typeof bookSchema>;
+
+/**
+ * Qué se le cobra al paciente por esta cita, descontando el saldo a favor.
+ *
+ * Lo calculan por separado el paso que cobra y el paso que reserva, y los dos
+ * tienen que llegar al mismo número: si no coinciden, la reserva se cae y el
+ * dinero se devuelve. Por eso vive en una sola función.
+ */
+async function montosDeCita(
+  patientId: string,
+  priceMXN: number,
+  applyCredit: boolean | undefined,
+): Promise<{ creditToApply: number; creditIds: string[]; dueNow: number }> {
+  let creditToApply = 0;
+  const creditIds: string[] = [];
+
+  if (applyCredit) {
+    const credits = await prisma.patientCredit.findMany({
+      where: { patientId, usedAt: null },
+      orderBy: { createdAt: "asc" },
+    });
+    for (const credit of credits) {
+      if (creditToApply >= priceMXN) break;
+      creditToApply += credit.amount;
+      creditIds.push(credit.id);
+    }
+    creditToApply = Math.min(creditToApply, priceMXN);
+  }
+
+  return { creditToApply, creditIds, dueNow: Math.max(0, priceMXN - creditToApply) };
+}
+
+const prepareSchema = z.object({
+  serviceId: z.string().min(1),
+  paymentMethodId: z.string().min(1),
+  applyCredit: z.boolean().optional(),
+});
+
+export type PreparePaymentInput = z.infer<typeof prepareSchema>;
+
+/**
+ * Cobra la cita **antes** de reservarla (spec §6.1: pago en línea aprobado ⇒
+ * cita confirmada).
+ *
+ * Es un paso aparte porque el banco puede pedir 3-D Secure, y eso solo lo
+ * resuelve el navegador del paciente. El servidor crea el cobro, y si queda a
+ * medias devuelve `requires_action` con lo que el navegador necesita para
+ * terminarlo. Después, `bookAppointment` comprueba que haya quedado aprobado.
+ */
+export async function prepareAppointmentPayment(
+  input: PreparePaymentInput,
+): Promise<PreparedPayment> {
+  const user = await requireUser();
+  if (!user.patientId) {
+    return { ok: false, error: "Solo los pacientes pueden agendar desde la app." };
+  }
+
+  const parsed = prepareSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Revisa los datos del pago." };
+
+  const service = await prisma.service.findUnique({
+    where: { id: parsed.data.serviceId },
+  });
+  if (!service || !service.active) {
+    return { ok: false, error: "El servicio ya no está disponible." };
+  }
+
+  const method = await prisma.paymentMethod.findUnique({
+    where: { id: parsed.data.paymentMethodId },
+  });
+  if (!method || method.patientId !== user.patientId) {
+    return { ok: false, error: "No encontramos esa tarjeta." };
+  }
+
+  const { dueNow } = await montosDeCita(
+    user.patientId,
+    service.priceMXN,
+    parsed.data.applyCredit,
+  );
+  if (dueNow <= 0) {
+    return { ok: false, error: "Tu saldo a favor cubre la cita completa." };
+  }
+
+  const customerRef = await ensureGatewayCustomer(user.patientId);
+  const intent = await paymentProvider().createIntent({
+    amount: dueNow,
+    description: `${service.name} · Salud Vital`,
+    customerRef,
+    methodRef: method.token,
+    metadata: {
+      patientId: user.patientId,
+      serviceId: service.id,
+      concepto: "cita",
+    },
+  });
+
+  if (intent.status === "authorized") {
+    return { ok: true, status: "authorized", paymentIntentId: intent.intentId };
+  }
+
+  if (intent.status === "requires_action" && intent.clientSecret) {
+    return {
+      ok: true,
+      status: "requires_action",
+      paymentIntentId: intent.intentId,
+      clientSecret: intent.clientSecret,
+    };
+  }
+
+  return {
+    ok: false,
+    error: intent.error ?? "No pudimos procesar el pago. Intenta con otra tarjeta.",
+  };
+}
 
 export async function bookAppointment(
   input: BookInput,
@@ -82,39 +201,45 @@ export async function bookAppointment(
   const roomId = roomByLabel[label];
 
   // --- Saldo a favor
-  let creditToApply = 0;
-  const creditIds: string[] = [];
-  if (data.applyCredit) {
-    const credits = await prisma.patientCredit.findMany({
-      where: { patientId: user.patientId, usedAt: null },
-      orderBy: { createdAt: "asc" },
-    });
-    for (const credit of credits) {
-      if (creditToApply >= service.priceMXN) break;
-      creditToApply += credit.amount;
-      creditIds.push(credit.id);
-    }
-    creditToApply = Math.min(creditToApply, service.priceMXN);
-  }
+  const { creditToApply, creditIds, dueNow } = await montosDeCita(
+    user.patientId,
+    service.priceMXN,
+    data.applyCredit,
+  );
 
-  const dueNow = Math.max(0, service.priceMXN - creditToApply);
-
-  // --- Cobro en línea antes de ocupar el lugar definitivo
+  /*
+   * --- El cobro ya ocurrió, en `prepareAppointmentPayment`. Aquí solo se
+   * comprueba contra la pasarela, porque el folio llegó por el navegador y
+   * un folio no es una prueba de que alguien haya pagado.
+   */
   let providerRef: string | null = null;
   if (data.paymentMode === "ONLINE" && dueNow > 0) {
+    if (!data.paymentIntentId) return fail("Falta el pago de la cita.");
+
     const provider = paymentProvider();
-    const intent = await provider.createIntent({
-      amount: dueNow,
-      description: `${service.name} · Salud Vital`,
-      patientRef: user.patientId,
-    });
-    const confirmation = await provider.confirm({
-      intentId: intent.id,
-      paymentMethodToken: data.paymentMethodId,
-      cvv: data.cvv,
-    });
-    if (!confirmation.ok) return fail(confirmation.error);
-    providerRef = confirmation.providerRef;
+    const cobro = await provider.retrieveIntent(data.paymentIntentId);
+
+    if (cobro.status !== "authorized") {
+      return fail(cobro.error ?? "El pago no se completó. Intenta de nuevo.");
+    }
+    /*
+     * El folio llegó por el navegador, así que no prueba nada por sí mismo:
+     * se comprueba contra la pasarela que el dinero apartado sea de este
+     * paciente y por esta cantidad antes de cobrarlo.
+     */
+    if (cobro.metadata.patientId !== user.patientId) {
+      return fail("Ese pago no corresponde a tu cuenta.");
+    }
+    if (cobro.amount !== dueNow) {
+      await provider.cancelIntent(data.paymentIntentId);
+      return fail("El importe del pago cambió. Vuelve a intentarlo.");
+    }
+
+    const cobrado = await provider.captureIntent(data.paymentIntentId);
+    if (cobrado.status !== "succeeded") {
+      return fail(cobrado.error ?? "No pudimos completar el cobro.");
+    }
+    providerRef = cobrado.providerRef;
   }
 
   // --- Reserva transaccional: vuelve a verificar el choque dentro de la tx

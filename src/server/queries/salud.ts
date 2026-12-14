@@ -3,6 +3,8 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { signedUrl } from "@/lib/storage";
 import { parseSharedItems } from "@/lib/access";
+import { gatewayConfig } from "@/lib/payments";
+import type { GatewayConfig } from "@/lib/stripe-browser";
 import {
   CLINIC_TZ,
   dayKey,
@@ -835,6 +837,8 @@ export type ProfileData = {
     expLabel: string;
     isDefault: boolean;
   }[];
+  /** Pasarela activa y su llave pública (ver `PaymentContext`). */
+  gateway: GatewayConfig;
 };
 
 /** "14 de mayo de 1992": la fecha de nacimiento sí necesita el año. */
@@ -885,6 +889,7 @@ export async function getProfile(
       expLabel: `${String(pm.expMonth).padStart(2, "0")}/${String(pm.expYear).slice(-2)}`,
       isDefault: pm.isDefault,
     })),
+    gateway: gatewayConfig(),
   };
 }
 

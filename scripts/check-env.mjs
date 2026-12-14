@@ -43,6 +43,28 @@ if (
   );
 }
 
+/*
+ * Pagos a medias: avisa sin detener el arranque, igual que lo hace
+ * `paymentProvider()`. Una clínica sin cobro en línea sigue agendando con
+ * pago en recepción; una app que no levanta, no.
+ */
+if (process.env.PAYMENT_PROVIDER === "stripe") {
+  const faltan = [
+    "STRIPE_SECRET_KEY",
+    "STRIPE_PUBLISHABLE_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+  ].filter((nombre) => !process.env[nombre]?.trim());
+
+  if (faltan.length > 0) {
+    console.warn(
+      `⚠ PAYMENT_PROVIDER=stripe pero falta ${faltan.join(", ")}.\n` +
+        "  Sin la secreta no se cobra nada: la app se queda con la pasarela simulada.\n" +
+        "  Sin la publicable el paciente no puede escribir su tarjeta.\n" +
+        "  Sin la del webhook no nos enteramos de reembolsos hechos desde Stripe.",
+    );
+  }
+}
+
 const almacen = process.env.STORAGE_LOCAL_DIR;
 if (process.env.NODE_ENV === "production" && (!almacen || almacen.startsWith("."))) {
   console.warn(

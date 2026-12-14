@@ -104,6 +104,12 @@ model Patient {
   /// el expediente que acaba de crear y se encontraría la puerta cerrada.
   registeredById   String?
 
+  /// Identificador del paciente en la pasarela de pago (`cus_...` en Stripe).
+  /// Una tarjeta guardada cuelga de un cliente de la pasarela, no vive suelta,
+  /// así que sin esto no hay forma de volver a cobrarle a quien ya pagó una
+  /// vez. `null` mientras el paciente no haya guardado ninguna.
+  gatewayCustomerRef String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

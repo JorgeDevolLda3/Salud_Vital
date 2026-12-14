@@ -20,7 +20,12 @@ import {
   IconQr,
   IconShield,
 } from "@/components/ui/icons";
-import { placeOrder, setCartQty } from "@/server/actions/farmacia";
+import {
+  placeOrder,
+  prepareOrderPayment,
+  setCartQty,
+} from "@/server/actions/farmacia";
+import { resolverPago } from "@/lib/stripe-browser";
 import type {
   CartLineDTO,
   PharmacyHome,
@@ -57,7 +62,6 @@ export function OrderSheet({
   const [editingAddress, setEditingAddress] = useState(false);
   const [slot, setSlot] = useState(data.deliveryWindows[0] ?? "");
   const [cardId, setCardId] = useState<string | null>(data.cards[0]?.id ?? null);
-  const [cvv, setCvv] = useState("");
   const [prescriptionId, setPrescriptionId] = useState<string | null>(
     data.prefillPrescriptionId ?? data.prescriptions[0]?.id ?? null,
   );
@@ -100,12 +104,31 @@ export function OrderSheet({
   const confirm = () =>
     startTransition(async () => {
       setError(null);
+      /*
+       * Igual que al agendar: primero se aparta el dinero —paso en el que el
+       * banco puede pedir 3-D Secure, que solo se resuelve en el navegador— y
+       * después se crea el pedido y se cobra.
+       */
+      if (!cardId) {
+        setError("Elige una tarjeta para pagar.");
+        return;
+      }
+      const preparado = await prepareOrderPayment({
+        fulfillment,
+        paymentMethodId: cardId,
+      });
+      const resuelto = await resolverPago(preparado, data.gateway);
+      if (!resuelto.ok) {
+        setError(resuelto.error);
+        return;
+      }
+
       const result = await placeOrder({
         fulfillment,
         address: fulfillment === "HOME" ? address : undefined,
         deliveryWindow: fulfillment === "HOME" ? slot : undefined,
-        paymentMethodId: cardId ?? undefined,
-        cvv,
+        paymentMethodId: cardId,
+        paymentIntentId: resuelto.paymentIntentId,
         prescriptionDocId: needsPrescription ? prescriptionId : null,
       });
       if (result.ok) {
@@ -381,24 +404,10 @@ export function OrderSheet({
                 ))}
               </div>
 
-              <Field label="CVV" hint="Los 3 dígitos del reverso de tu tarjeta">
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  autoComplete="cc-csc"
-                  maxLength={4}
-                  value={cvv}
-                  onChange={(event) =>
-                    setCvv(event.target.value.replace(/\D/g, "").slice(0, 4))
-                  }
-                  className="sv-input w-28 tracking-[0.3em]"
-                  placeholder="•••"
-                />
-              </Field>
-
               <p className="flex items-center gap-1.5 text-[12px] text-muted">
                 <IconShield size={14} />
-                Pago cifrado mediante pasarela segura
+                Pago cifrado mediante pasarela segura. Tu banco puede pedirte
+                que confirmes el cargo.
               </p>
             </>
           )}

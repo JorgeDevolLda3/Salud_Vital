@@ -6,7 +6,12 @@ import { useState, useTransition } from "react";
 import { Badge, Card, CardTitle, EmptyState } from "@/components/ui/primitives";
 import { Checkbox, Field, SubmitButton } from "@/components/ui/controls";
 import { BottomSheet, ConfirmSheet } from "@/components/ui/sheet";
-import { IconCreditCard, IconLock, IconPlus, IconTrash } from "@/components/ui/icons";
+import {
+  IconCreditCard,
+  IconLock,
+  IconPlus,
+  IconTrash,
+} from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import {
   addPaymentMethod,
@@ -14,6 +19,8 @@ import {
   setDefaultPaymentMethod,
 } from "@/server/actions/profile";
 import type { ProfileData } from "@/server/queries/salud";
+import type { GatewayConfig } from "@/lib/stripe-browser";
+import { StripeCardForm } from "@/components/app/perfil/stripe-card-form";
 
 type Method = ProfileData["paymentMethods"][number];
 
@@ -22,7 +29,13 @@ type Method = ProfileData["paymentMethods"][number];
  * El número completo nunca sale del formulario: el servidor solo conserva
  * marca y últimos 4 (spec §13).
  */
-export function PaymentMethods({ methods }: { methods: Method[] }) {
+export function PaymentMethods({
+  methods,
+  gateway,
+}: {
+  methods: Method[];
+  gateway: GatewayConfig;
+}) {
   const router = useRouter();
   const toast = useToast();
   const [pending, startTransition] = useTransition();
@@ -130,7 +143,9 @@ export function PaymentMethods({ methods }: { methods: Method[] }) {
                   <p className="truncate text-[14px] font-semibold text-navy">
                     {method.brand} •••• {method.last4}
                   </p>
-                  {method.isDefault && <Badge tone="blue">Predeterminada</Badge>}
+                  {method.isDefault && (
+                    <Badge tone="blue">Predeterminada</Badge>
+                  )}
                 </div>
                 <p className="text-[12px] text-muted">
                   Vence {method.expLabel}
@@ -171,78 +186,95 @@ export function PaymentMethods({ methods }: { methods: Method[] }) {
         title="Agregar tarjeta"
         subtitle="Tarjeta de prueba: 4242 4242 4242 4242"
       >
-        <form className="space-y-3 pb-2" onSubmit={onAdd} noValidate>
-          <Field label="Número de tarjeta" required>
-            <input
-              type="text"
-              inputMode="numeric"
-              autoComplete="cc-number"
-              required
-              maxLength={23}
-              placeholder="0000 0000 0000 0000"
-              value={card.number}
-              onChange={(event) =>
-                setCard((c) => ({ ...c, number: event.target.value }))
-              }
-              className="sv-input tabular-nums"
-            />
-          </Field>
-
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Mes de vencimiento" required>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="cc-exp-month"
-                required
-                maxLength={2}
-                placeholder="08"
-                value={card.expMonth}
-                onChange={(event) =>
-                  setCard((c) => ({ ...c, expMonth: event.target.value }))
-                }
-                className="sv-input tabular-nums"
-              />
-            </Field>
-            <Field label="Año de vencimiento" required>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="cc-exp-year"
-                required
-                maxLength={4}
-                placeholder="2028"
-                value={card.expYear}
-                onChange={(event) =>
-                  setCard((c) => ({ ...c, expYear: event.target.value }))
-                }
-                className="sv-input tabular-nums"
-              />
-            </Field>
-          </div>
-
-          <Checkbox
-            checked={card.makeDefault}
-            onChange={(checked) =>
-              setCard((c) => ({ ...c, makeDefault: checked }))
-            }
-            label="Usarla como predeterminada"
+        {/*
+         * Con pasarela real el número se escribe en el formulario de Stripe,
+         * que vive en un marco aparte: ni esta página ni el servidor lo ven.
+         * El formulario de abajo solo existe para la pasarela simulada, que
+         * es la que corre en local y en las pruebas.
+         */}
+        {gateway.provider === "stripe" ? (
+          <StripeCardForm
+            gateway={gateway}
+            onDone={(message) => {
+              setAddOpen(false);
+              toast.success(message);
+              router.refresh();
+            }}
           />
+        ) : (
+          <form className="space-y-3 pb-2" onSubmit={onAdd} noValidate>
+            <Field label="Número de tarjeta" required>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="cc-number"
+                required
+                maxLength={23}
+                placeholder="0000 0000 0000 0000"
+                value={card.number}
+                onChange={(event) =>
+                  setCard((c) => ({ ...c, number: event.target.value }))
+                }
+                className="sv-input tabular-nums"
+              />
+            </Field>
 
-          {error && (
-            <p role="alert" className="text-[12.5px] font-semibold text-red">
-              {error}
-            </p>
-          )}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Mes de vencimiento" required>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="cc-exp-month"
+                  required
+                  maxLength={2}
+                  placeholder="08"
+                  value={card.expMonth}
+                  onChange={(event) =>
+                    setCard((c) => ({ ...c, expMonth: event.target.value }))
+                  }
+                  className="sv-input tabular-nums"
+                />
+              </Field>
+              <Field label="Año de vencimiento" required>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="cc-exp-year"
+                  required
+                  maxLength={4}
+                  placeholder="2028"
+                  value={card.expYear}
+                  onChange={(event) =>
+                    setCard((c) => ({ ...c, expYear: event.target.value }))
+                  }
+                  className="sv-input tabular-nums"
+                />
+              </Field>
+            </div>
 
-          <SubmitButton
-            pending={pending}
-            pendingLabel="Guardando…"
-            className="w-full"
-          >
-            Guardar tarjeta
-          </SubmitButton>
-        </form>
+            <Checkbox
+              checked={card.makeDefault}
+              onChange={(checked) =>
+                setCard((c) => ({ ...c, makeDefault: checked }))
+              }
+              label="Usarla como predeterminada"
+            />
+
+            {error && (
+              <p role="alert" className="text-[12.5px] font-semibold text-red">
+                {error}
+              </p>
+            )}
+
+            <SubmitButton
+              pending={pending}
+              pendingLabel="Guardando…"
+              className="w-full"
+            >
+              Guardar tarjeta
+            </SubmitButton>
+          </form>
+        )}
       </BottomSheet>
 
       <ConfirmSheet

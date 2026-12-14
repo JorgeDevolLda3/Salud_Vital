@@ -9,8 +9,10 @@ import { Spinner } from "@/components/ui/primitives";
 import { IconChevronLeft } from "@/components/ui/icons";
 import {
   bookAppointment,
+  prepareAppointmentPayment,
   rescheduleAppointment,
 } from "@/server/actions/appointments";
+import { resolverPago } from "@/lib/stripe-browser";
 import type {
   BookingOptions,
   PaymentContext,
@@ -89,7 +91,6 @@ export function BookingWizard({
   const [cardId, setCardId] = useState<string | null>(
     payment.cards[0]?.id ?? null,
   );
-  const [cvv, setCvv] = useState("");
   const [applyCredit, setApplyCredit] = useState(payment.creditTotal > 0);
   const [error, setError] = useState<string | null>(null);
   const [submitting, startSubmit] = useTransition();
@@ -177,7 +178,7 @@ export function BookingWizard({
         : Boolean(reschedule) ||
           paymentMode === "AT_DESK" ||
           dueNow === 0 ||
-          Boolean(cardId && cvv.length >= 3);
+          Boolean(cardId);
 
   const submit = () => {
     if (!service || !slotStartsAt) return;
@@ -209,6 +210,30 @@ export function BookingWizard({
         return;
       }
 
+      /*
+       * El pago en línea va en dos tiempos: primero se aparta el dinero —que
+       * es cuando el banco puede pedir 3-D Secure, y eso solo se resuelve
+       * aquí, en el navegador— y solo después se reserva el lugar y se cobra.
+       */
+      let paymentIntentId: string | undefined;
+      if (paymentMode === "ONLINE" && dueNow > 0) {
+        if (!cardId) {
+          setError("Elige una tarjeta para pagar.");
+          return;
+        }
+        const preparado = await prepareAppointmentPayment({
+          serviceId: service.id,
+          paymentMethodId: cardId,
+          applyCredit: credit > 0,
+        });
+        const resuelto = await resolverPago(preparado, payment.gateway);
+        if (!resuelto.ok) {
+          setError(resuelto.error);
+          return;
+        }
+        paymentIntentId = resuelto.paymentIntentId;
+      }
+
       const token = payment.cards.find((c) => c.id === cardId)?.token;
       const result = await bookAppointment({
         serviceId: service.id,
@@ -216,7 +241,7 @@ export function BookingWizard({
         startsAt: slotStartsAt,
         paymentMode,
         paymentMethodId: paymentMode === "ONLINE" ? token : undefined,
-        cvv: paymentMode === "ONLINE" ? cvv : undefined,
+        paymentIntentId,
         applyCredit: credit > 0,
       });
 
@@ -350,8 +375,6 @@ export function BookingWizard({
             onPaymentMode={setPaymentMode}
             cardId={cardId}
             onCard={setCardId}
-            cvv={cvv}
-            onCvv={setCvv}
             applyCredit={applyCredit}
             onApplyCredit={setApplyCredit}
             error={error}

@@ -4,6 +4,8 @@ import QRCode from "qrcode";
 
 import { prisma } from "@/lib/db";
 import { createSignedToken } from "@/lib/crypto";
+import { gatewayConfig } from "@/lib/payments";
+import type { GatewayConfig } from "@/lib/stripe-browser";
 import { signedUrl } from "@/lib/storage";
 import { getSettings } from "@/server/queries/settings";
 import {
@@ -171,6 +173,8 @@ export type PharmacyHome = {
   requests: SpecialRequestDTO[];
   prescriptions: PrescriptionOption[];
   cards: SavedCardDTO[];
+  /** Pasarela activa y su llave pública (ver `PaymentContext`). */
+  gateway: GatewayConfig;
   address: string | null;
   deliveryWindows: string[];
   homeDeliveryFee: number;
@@ -271,6 +275,7 @@ export async function getPharmacyHome(
       id: card.id,
       label: `${card.brand} •••• ${card.last4} · Vence ${String(card.expMonth).padStart(2, "0")}/${String(card.expYear).slice(-2)}`,
     })),
+    gateway: gatewayConfig(),
     address: patient?.address ?? null,
     deliveryWindows: deliveryWindows(now),
     homeDeliveryFee,

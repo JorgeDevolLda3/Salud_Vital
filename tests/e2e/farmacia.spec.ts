@@ -161,7 +161,6 @@ test.describe("pago del pedido", () => {
     // Se desmarca la receta a propósito: la UI deja intentarlo y es el
     // servidor quien lo rechaza.
     await pedido.getByRole("checkbox", { name: /Adjuntar receta de/ }).click();
-    await pedido.getByLabel("CVV").fill("123");
     await pedido.getByRole("button", { name: "Confirmar y pagar" }).click();
 
     await expect(pedido.getByRole("alert")).toContainText(
@@ -209,7 +208,6 @@ test.describe("pago del pedido", () => {
     await expect(pedido).toContainText("$49");
     await expect(pedido.getByText("$81").first()).toBeVisible();
 
-    await pedido.getByLabel("CVV").fill("123");
     await pedido.getByRole("button", { name: "Confirmar y pagar" }).click();
 
     await expect(pedido.getByText("¡Pedido confirmado!")).toBeVisible({
@@ -322,7 +320,6 @@ test.describe("solicitud especial de punta a punta", () => {
       pedido.getByRole("radio", { name: /Pick-up en clínica/ }),
     ).toBeChecked();
 
-    await pedido.getByLabel("CVV").fill("123");
     await pedido.getByRole("button", { name: "Confirmar y pagar" }).click();
     await expect(pedido.getByText("¡Pedido confirmado!")).toBeVisible({
       timeout: 15_000,

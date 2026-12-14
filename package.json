@@ -17,6 +17,7 @@
     "seed": "tsx prisma/seed.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "stripe:check": "node --env-file=.env scripts/stripe-check.mjs",
     "e2e": "tsx tests/e2e/prepare-db.mts && playwright test",
     "e2e:ui": "tsx tests/e2e/prepare-db.mts && playwright test --ui"
   },
@@ -25,6 +26,8 @@
     "@prisma/adapter-better-sqlite3": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@react-pdf/renderer": "^4.9.1",
+    "@stripe/react-stripe-js": "^8.0.0",
+    "@stripe/stripe-js": "^10.5.0",
     "date-fns": "^4.4.0",
     "dotenv": "^18.0.10",
     "html5-qrcode": "^2.3.8",
@@ -35,6 +38,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "server-only": "^0.0.1",
+    "stripe": "^23.3.0",
     "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },

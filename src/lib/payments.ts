@@ -504,6 +504,27 @@ class StripePaymentProvider implements PaymentProvider {
           error: mensajeDeRechazo(error.raw as { decline_code?: string | null }),
         };
       }
+
+      /*
+       * Tarjetas que quedaron guardadas con la pasarela simulada: el token
+       * no existe en Stripe y el cobro revienta. Le pasa a cualquier
+       * expediente anterior al cambio de pasarela, así que se le dice al
+       * paciente qué hacer en vez de dejarle un error de sistema.
+       */
+      if (
+        error instanceof Stripe.errors.StripeInvalidRequestError &&
+        error.code === "resource_missing" &&
+        error.param === "payment_method"
+      ) {
+        return {
+          intentId: "",
+          clientSecret: null,
+          status: "failed",
+          error:
+            "Esa tarjeta ya no es válida. Quítala desde tu perfil y guárdala de nuevo.",
+        };
+      }
+
       throw error;
     }
   }

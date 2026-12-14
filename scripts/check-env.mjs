@@ -49,18 +49,29 @@ if (
  * pago en recepción; una app que no levanta, no.
  */
 if (process.env.PAYMENT_PROVIDER === "stripe") {
-  const faltan = [
-    "STRIPE_SECRET_KEY",
-    "STRIPE_PUBLISHABLE_KEY",
-    "STRIPE_WEBHOOK_SECRET",
-  ].filter((nombre) => !process.env[nombre]?.trim());
+  /*
+   * Cada llave con lo que se pierde sin ella, para que el aviso hable solo
+   * de lo que falta: enumerar las tres consecuencias cuando falla una sola
+   * hace dudar de si el cobro quedó roto del todo.
+   */
+  const consecuencias = {
+    STRIPE_SECRET_KEY:
+      "no se cobra nada: la app se queda con la pasarela simulada",
+    STRIPE_PUBLISHABLE_KEY: "el paciente no puede escribir su tarjeta",
+    STRIPE_WEBHOOK_SECRET:
+      "no nos enteramos de reembolsos hechos desde Stripe",
+  };
+
+  const faltan = Object.keys(consecuencias).filter(
+    (nombre) => !process.env[nombre]?.trim(),
+  );
 
   if (faltan.length > 0) {
     console.warn(
       `⚠ PAYMENT_PROVIDER=stripe pero falta ${faltan.join(", ")}.\n` +
-        "  Sin la secreta no se cobra nada: la app se queda con la pasarela simulada.\n" +
-        "  Sin la publicable el paciente no puede escribir su tarjeta.\n" +
-        "  Sin la del webhook no nos enteramos de reembolsos hechos desde Stripe.",
+        faltan
+          .map((nombre) => `  Sin ${nombre}, ${consecuencias[nombre]}.`)
+          .join("\n"),
     );
   }
 }
